@@ -19,7 +19,7 @@ const SYMS = {};
 [10, 15, 25, 30, 50, 75, 90, 100, 150, 250].forEach(n => SYMS['1HZ' + n + 'V'] = 'Volatility ' + n + ' (1s)');
 [10, 25, 50, 75, 100].forEach(n => SYMS['JD' + n] = 'Jump ' + n);
 Object.assign(SYMS, { stpRNG: 'Step 100', stpRNG2: 'Step 200', stpRNG3: 'Step 300', stpRNG4: 'Step 400', stpRNG5: 'Step 500', RDBULL: 'Bull Market', RDBEAR: 'Bear Market', DSI10: 'Drift Switch 10', DSI20: 'Drift Switch 20', DSI30: 'Drift Switch 30' });
-[300, 500, 600, 900, 1000].forEach(n => { const k = n === 500 || n === 900 || n === 1000 ? '' : 'N'; SYMS['BOOM' + n + k] = 'Boom ' + n; SYMS['CRASH' + n + k] = 'Crash ' + n });
+[300, 500, 900, 1000].forEach(n => { const k = n === 500 || n === 900 || n === 1000 ? '' : 'N'; SYMS['BOOM' + n + k] = 'Boom ' + n; SYMS['CRASH' + n + k] = 'Crash ' + n });
 
 /* ---------- Zone engine (copied from the web page) ---------- */
 const fmt = v => v.toFixed(v >= 1000 ? 2 : v >= 100 ? 3 : 4);
@@ -117,12 +117,20 @@ async function fetchAll(ws) {
 
 /* ---------- Telegram ---------- */
 async function telegram(text) {
-  if (!TG_TOKEN || !TG_CHAT) { console.log('[no Telegram secrets set]\n' + text); return }
-  const r = await fetch('https://api.telegram.org/bot' + TG_TOKEN + '/sendMessage', {
-    method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ chat_id: TG_CHAT, text, disable_web_page_preview: true })
-  });
-  if (!r.ok) console.log('Telegram error', r.status, await r.text());
+  if (!TG_TOKEN || !TG_CHAT) { console.log('[no Telegram secrets set]\n' + text); return false }
+  for (let a = 1; a <= 4; a++) {
+    try {
+      const r = await fetch('https://api.telegram.org/bot' + TG_TOKEN + '/sendMessage', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, signal: AbortSignal.timeout(20000),
+        body: JSON.stringify({ chat_id: TG_CHAT, text, disable_web_page_preview: true })
+      });
+      if (r.ok) return true;
+      console.log('Telegram error', r.status, await r.text());
+      if (r.status >= 400 && r.status < 500 && r.status !== 429) return false; // wrong token/chat id: retrying won't help
+    } catch (e) { console.log('Telegram attempt ' + a + ' failed: ' + (e.cause && e.cause.code || e.message)) }
+    await sleep(3000 * a);
+  }
+  return false;
 }
 function message(sym, r) {
   const icon = r.dir === 'BUY' ? '🟢' : '🔴';
@@ -155,7 +163,8 @@ async function main() {
     const entryKey = fmt(r.entry), rank = RANK[r.st];
     const same = prev && prev.dir === r.dir && prev.entry === entryKey && now - prev.t < COOLDOWN_H * 3600e3;
     if (same && rank <= prev.rank) continue;
-    await telegram(message(sym, r)); sent++;
+    if (!(await telegram(message(sym, r)))) { console.log('Not sent, will retry next run:', sym); continue }
+    sent++;
     state[sym] = { dir: r.dir, entry: entryKey, rank, t: now };
   }
   console.log('Alerts sent:', sent);
